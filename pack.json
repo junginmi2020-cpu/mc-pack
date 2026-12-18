@@ -1,12 +1,13 @@
 {
-    "formatVersion":  1,
-    "packId":  "10in-server",
-    "name":  "10인 모드 서버",
-    "version":  "1.0.0 (2026-12-19 07:22)",
-    "minecraft":  "26.4",
-    "mrpack":  "pack.mrpack",
-    "mrpackSha512":  "cd330515153e04cb230db610eb1d65c8ae5e4f932db22bf67b4410a656b7ff496328d8ddc3dd513fba68d014bb63007c4e49bd2cb635242d7df27ab42de3433d",
-    "mrpackSize":  21928,
-    "launcher":  "play.ps1",
-    "launcherSha512":  "c85a8f15a8dbf3367cbfe22097c4bfa79e4792c3e9b3f61bfc4bf51e19f982797f6ac5c94f28fbc7598ce22f671b4cd294f5962791bf4d850661eb8c2616408e"
+    "formatVersion": 1,
+    "packId": "10in-server",
+    "name": "10인 모드 서버",
+    "version": "1.0.0 (2026-12-19 07:22)",
+    "minecraft": "26.4",
+    "mrpack": "pack.mrpack",
+    "mrpackSha512": "cd330515153e04cb230db610eb1d65c8ae5e4f932db22bf67b4410a656b7ff496328d8ddc3dd513fba68d014bb63007c4e49bd2cb635242d7df27ab42de3433d",
+    "mrpackSize": 21928,
+    "launcher": "play.ps1",
+    "launcherSha512": "6e69ccd668b511928ceb6bb87e21e2509d574fa205f33fc99b14d73746e754eb9b4d9325f6f9ea18da8e1444fcfe8d96ba031270c41f070d8df066bd3c918e01",
+    "mods": 102
 }

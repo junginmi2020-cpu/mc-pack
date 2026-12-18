@@ -767,7 +767,8 @@ function Show-Launcher {
                     if ($m.PSObject.Properties.Name -contains "server") { $srv = [string]$m.server }
                     $news = $null
                     if ($m.PSObject.Properties.Name -contains "news") { $news = [string]$m.news }
-                    & $U.ShowPack ([string]$m.name) ([string]$m.version) ([string]$m.minecraft) 0 $srv $news
+                    $mm = 0; if ($m.PSObject.Properties.Name -contains "mods") { $mm = [int]$m.mods }
+                    & $U.ShowPack ([string]$m.name) ([string]$m.version) ([string]$m.minecraft) $mm $srv $news
                     $U.PingAt = [DateTime]::MinValue
                 }
             } catch { }
@@ -1385,11 +1386,12 @@ if ($Settings.shortcut -and (Test-Path $installedPs1)) {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnk)
         $wantArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$installedPs1`" -Gui"
-        if (-not (Test-Path $lnk) -or $sc.Arguments -ne $wantArgs -or $sc.IconLocation -ne "$prismExe,0") {
+        if (-not (Test-Path $lnk) -or $sc.Arguments -ne $wantArgs -or $sc.IconLocation -ne "$prismExe,0" -or $sc.WindowStyle -ne 7) {
             $sc.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
             $sc.Arguments = $wantArgs
             $sc.WorkingDirectory = $PackDir
             $sc.IconLocation = "$prismExe,0"
+            $sc.WindowStyle = 7   # 최소화로 시작 -> 검은 창이 번쩍이지 않음
             $sc.Save()
             Write-Step "바탕화면에 '$lnkName' 바로가기를 만들었습니다."
         }
