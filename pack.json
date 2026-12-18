@@ -2,12 +2,12 @@
     "formatVersion": 1,
     "packId": "10in-server",
     "name": "10인 모드 서버",
-    "version": "1.0.1 (2026-12-19 08:06)",
+    "version": "1.0.2 (2026-12-19 08:20)",
     "minecraft": "26.4",
     "mrpack": "pack.mrpack",
-    "mrpackSha512": "31d8cd2fcdbba0e74cb85a9cdcbbf7b05cea4eb9226b5216e20db76823d37e8512b394a9dfdcf846fbf7c37ff638df8d417768599f4c78da265edbc19c565d3f",
-    "mrpackSize": 21540,
+    "mrpackSha512": "99264c181a5bf9e2220a55968105863ddb4824602469d056c60157375d0daad836f3f234e283ea8680f81411564d1f836ef1cb81c054956cbc1b40196bc76172",
+    "mrpackSize": 21388,
     "launcher": "play.ps1",
     "launcherSha512": "6e69ccd668b511928ceb6bb87e21e2509d574fa205f33fc99b14d73746e754eb9b4d9325f6f9ea18da8e1444fcfe8d96ba031270c41f070d8df066bd3c918e01",
-    "mods": 102
+    "mods": 101
 }
