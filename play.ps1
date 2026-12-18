@@ -581,7 +581,7 @@ function Show-Launcher {
         if ($news) { $U.News.Text = [string]$news }
     }
     $U.News.Text = "어서 오세요! '플레이'를 누르면 필요한 것을 알아서 준비하고 서버에 들어가요.`n`n" +
-                   "· play.bat은 처음 한 번만 쓰면 돼요. 다음부터는 바탕화면의 '10인 모드 서버' 아이콘으로 켜세요.`n" +
+                   "· play.bat은 처음 한 번만 쓰면 돼요. 다음부터는 바탕화면의 '별하네 모드 서버' 아이콘으로 켜세요.`n" +
                    "· 처음 한 번은 런처·마인크래프트·자바·모드를 받느라 몇 분 걸려요.`n" +
                    "· 마이크로소프트 계정(마인크래프트를 산 계정)으로 처음 한 번만 로그인하면 돼요.`n" +
                    "· 모든 파일은 오른쪽 '설치 위치' 안에만 생기고, 공식 런처나 다른 모드는 건드리지 않아요."
@@ -1276,13 +1276,13 @@ try {
         # 설정 창에서 고른 메모리를 반영 (다른 줄은 Prism 이 쓴 그대로 둠)
         $cfgOld = [IO.File]::ReadAllText($cfgPath)
         $cfgNew = $cfgOld
-        foreach ($kv in @(@("OverrideMemory", "true"), @("MaxMemAlloc", [string]$maxMb))) {
+        foreach ($kv in @(@("OverrideMemory", "true"), @("MaxMemAlloc", [string]$maxMb), @("name", $packName))) {
             $pat = "(?m)^" + $kv[0] + "=[^\r\n]*"
             $val = $kv[0] + "=" + $kv[1]
             if ($cfgNew -match $pat) { $cfgNew = [regex]::Replace($cfgNew, $pat, { param($m) $val }) }
             else { $cfgNew = $cfgNew.TrimEnd("`r", "`n") + "`r`n" + $val + "`r`n" }
         }
-        if ($cfgNew -ne $cfgOld) { [IO.File]::WriteAllText($cfgPath, $cfgNew, $Utf8NoBom); Write-Step "게임 메모리: $maxMb MB" }
+        if ($cfgNew -ne $cfgOld) { [IO.File]::WriteAllText($cfgPath, $cfgNew, $Utf8NoBom); Write-Step "게임 설정: 메모리 $maxMb MB, 이름 $packName" }
     }
     # 버전이 바뀌었을 때만 다시 씀 (Prism 이 자동으로 붙인 구성요소를 매번 지우지 않도록)
     $mmcPath = Join-Path $InstDir "mmc-pack.json"
@@ -1406,6 +1406,17 @@ if ($Settings.shortcut -and (Test-Path $installedPs1)) {
             $sc.WindowStyle = 7   # 최소화로 시작 -> 검은 창이 번쩍이지 않음
             $sc.Save()
             Write-Step "바탕화면에 '$lnkName' 바로가기를 만들었습니다."
+        }
+        # 팩 이름이 바뀌었을 때: 이 실행기를 가리키는 다른 이름의 바탕화면 바로가기(예전 이름)를 지움
+        foreach ($f in @(Get-ChildItem -LiteralPath $desktop -Filter "*.lnk" -File -ErrorAction SilentlyContinue)) {
+            if ($f.FullName -ieq $lnk) { continue }
+            try {
+                $o = $ws.CreateShortcut($f.FullName)
+                if ([string]$o.Arguments -and ([string]$o.Arguments).Contains("-File `"$installedPs1`"")) {
+                    Remove-Item -LiteralPath $f.FullName -Force
+                    Write-Step "예전 이름의 바로가기 '$($f.BaseName)'를 지웠습니다."
+                }
+            } catch { }
         }
     } catch { Write-Warning "바로가기를 만들지 못했습니다: $($_.Exception.Message)" }
 }
