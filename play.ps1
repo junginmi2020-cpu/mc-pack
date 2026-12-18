@@ -62,6 +62,7 @@ function Write-Step([string]$msg) { Write-Host ("[실행기] " + $msg); Write-Gu
 # ---------------------------------------------------------------- 0. 공통 설정 (창 화면과 설치 작업이 같이 씀)
 $SettingsPath = Join-Path $Root "settings.json"
 $LogDir       = Join-Path $Root "logs"
+$IconPath     = Join-Path $Root "launcher.ico"   # 팩 정보의 icon 으로 받는 실행기 아이콘 (바로가기·창)
 
 function Test-AsciiPath([string]$p) { return ($p -match '^[\x20-\x7E]+$') }
 
@@ -536,10 +537,12 @@ function Show-Launcher {
 </Window>
 '@
     $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-    # 작업 표시줄 아이콘: 런처가 깔려 있으면 그 아이콘을 씀
+    # 작업 표시줄 아이콘: 받아 둔 실행기 아이콘, 없으면 런처 아이콘
     try {
         $exe = Join-Path (Get-GameDir $st.Values) "prismlauncher.exe"
-        if (Test-Path -LiteralPath $exe) {
+        if (Test-Path -LiteralPath $IconPath) {
+            $win.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create((New-Object System.Uri $IconPath), [System.Windows.Media.Imaging.BitmapCreateOptions]::None, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+        } elseif (Test-Path -LiteralPath $exe) {
             Add-Type -AssemblyName System.Drawing
             $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
             $win.Icon = [System.Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($ico.Handle, [System.Windows.Int32Rect]::Empty, [System.Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
@@ -1041,6 +1044,13 @@ if ($Manifest) {
         Copy-Item -LiteralPath $selfPath -Destination $installedPs1 -Force
     }
 
+    # ---- 실행기 아이콘: 팩 정보에 있고 해시가 다를 때만 받음 (실패해도 계속)
+    $wantIcon = ([string]$Manifest.iconSha512).Trim().ToLowerInvariant()
+    if ($wantIcon -and [string]$Manifest.icon -and (-not (Test-Path -LiteralPath $IconPath) -or (Get-Sha $IconPath "SHA512") -ne $wantIcon)) {
+        try { Save-One (Resolve-PackUrl $BaseUrl ([string]$Manifest.icon)) $IconPath $wantIcon }
+        catch { Write-Warning "실행기 아이콘을 받지 못했습니다. ($($_.Exception.Message))" }
+    }
+
     # ---- 팩 파일: 해시가 다를 때만 받음
     $wantPack = ([string]$Manifest.mrpackSha512).Trim().ToLowerInvariant()
     $havePack = ""
@@ -1386,11 +1396,12 @@ if ($Settings.shortcut -and (Test-Path $installedPs1)) {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnk)
         $wantArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$installedPs1`" -Gui"
-        if (-not (Test-Path $lnk) -or $sc.Arguments -ne $wantArgs -or $sc.IconLocation -ne "$prismExe,0" -or $sc.WindowStyle -ne 7) {
+        $wantIconLoc = if (Test-Path -LiteralPath $IconPath) { "$IconPath,0" } else { "$prismExe,0" }
+        if (-not (Test-Path $lnk) -or $sc.Arguments -ne $wantArgs -or $sc.IconLocation -ne $wantIconLoc -or $sc.WindowStyle -ne 7) {
             $sc.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
             $sc.Arguments = $wantArgs
             $sc.WorkingDirectory = $PackDir
-            $sc.IconLocation = "$prismExe,0"
+            $sc.IconLocation = $wantIconLoc
             $sc.WindowStyle = 7   # 최소화로 시작 -> 검은 창이 번쩍이지 않음
             $sc.Save()
             Write-Step "바탕화면에 '$lnkName' 바로가기를 만들었습니다."
