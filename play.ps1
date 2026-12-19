@@ -536,10 +536,11 @@ function Show-Launcher {
             <StackPanel>
               <TextBlock Text="설치 위치" FontWeight="Bold" FontSize="14"/>
               <TextBlock x:Name="GamePath" Foreground="#8A94A6" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"/>
-              <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+              <WrapPanel Orientation="Horizontal" Margin="0,10,0,0">
                 <Button x:Name="BtnMove" Style="{StaticResource Link}" Content="위치 바꾸기"/>
                 <Button x:Name="BtnOpen" Style="{StaticResource Link}" Content="게임 폴더 열기" Margin="16,0,0,0"/>
-              </StackPanel>
+                <Button x:Name="BtnCrash" Style="{StaticResource Link}" Content="크래시 보고서" Margin="16,0,0,0"/>
+              </WrapPanel>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -599,7 +600,7 @@ function Show-Launcher {
                     Fetch = $null; Ping = $null; Move = $null; Busy = $false; Launched = $false; CloseAt = $null
                     Mode = "play"; Server = ""; PingAt = [DateTime]::MinValue; Mods = 0; PackId = "" }
     foreach ($n in @("TitleBar","BtnMin","BtnClose","LogoBox","LogoText","LogoImg","PackName","PackSub","News","SrvDot","SrvState","SrvDetail","GamePath",
-                     "BtnMove","BtnOpen","Home","SettingsPanel","MemLabel","MemSlider","MemHint","ChkShortcut","ChkJoin","ChkClose",
+                     "BtnMove","BtnOpen","BtnCrash","Home","SettingsPanel","MemLabel","MemSlider","MemHint","ChkShortcut","ChkJoin","ChkClose",
                      "BtnRepair","BtnLog","BtnModsDir","Status","Detail","Bar","BtnSettings","BtnPlay")) {
         $script:UI[$n] = $win.FindName($n)
     }
@@ -637,6 +638,7 @@ function Show-Launcher {
     }
     $U.News.Text = "어서 오세요! '플레이'를 누르면 필요한 것을 알아서 준비하고 서버에 들어가요.`n`n" +
                    "· play.bat은 처음 한 번만 쓰면 돼요. 다음부터는 바탕화면의 '별하네 모드 서버' 아이콘으로 켜세요.`n" +
+                   "· 게임이 튕기거나 접속이 끊기면 오른쪽 '크래시 보고서'를 누르세요. 최근 보고서가 복사되니 디스코드에 붙여 보내 주세요.`n" +
                    "· 처음 한 번은 런처·마인크래프트·자바·모드를 받느라 몇 분 걸려요.`n" +
                    "· 마이크로소프트 계정(마인크래프트를 산 계정)으로 처음 한 번만 로그인하면 돼요.`n" +
                    "· 모든 파일은 오른쪽 '설치 위치' 안에만 생기고, 공식 런처나 다른 모드는 건드리지 않아요."
@@ -928,6 +930,44 @@ function Show-Launcher {
     }
     $U.BtnOpen.Add_Click({ & $script:UI.OpenDir "" })
     $U.BtnModsDir.Add_Click({ & $script:UI.OpenDir "mods" })
+    # 크래시 보고서: 게임 튕김(crash-reports), 접속 끊김(debug\disconnect-*), 자바 자체 오류(hs_err_pid*) 중 가장 최근 것
+    $U.BtnCrash.Add_Click({
+        $U = $script:UI
+        $gd = Get-GameDir $U.Settings
+        $mc = $null
+        if ($U.PackId) { $mc = Join-Path $gd "instances\$($U.PackId)\minecraft" }
+        if (-not $mc -or -not (Test-Path -LiteralPath $mc)) { & $U.SetStatus $null "아직 설치 전이에요. '플레이'를 먼저 눌러 주세요." $null; return }
+        $found = New-Object System.Collections.Generic.List[object]
+        foreach ($spec in @(@("crash-reports", "crash-*.txt", "게임 튕김"), @("debug", "disconnect-*.txt", "접속 끊김"), @("", "hs_err_pid*.log", "자바 오류"))) {
+            $dir = if ($spec[0]) { Join-Path $mc $spec[0] } else { $mc }
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter $spec[1] -File -ErrorAction SilentlyContinue)) {
+                $found.Add([pscustomobject]@{ File = $f; Kind = $spec[2] })
+            }
+        }
+        if ($found.Count -eq 0) {
+            $d = Join-Path $mc "crash-reports"; if (-not (Test-Path -LiteralPath $d)) { $d = $mc }
+            Start-Process -FilePath "explorer.exe" -ArgumentList "`"$d`""
+            & $U.SetStatus "크래시 보고서가 없어요" "아직 튕기거나 끊긴 기록이 없어요. 문제가 있었다면 열린 폴더의 logs\latest.log를 보내 주세요." $null
+            return
+        }
+        $pick = @($found | Sort-Object { $_.File.LastWriteTime } -Descending)[0]
+        $path = $pick.File.FullName
+        $when = $pick.File.LastWriteTime.ToString("M월 d일 HH:mm")
+        $copied = $false
+        try {
+            $text = [IO.File]::ReadAllText($path)
+            for ($i = 0; $i -lt 3 -and -not $copied; $i++) {
+                try { [System.Windows.Clipboard]::SetText($text); $copied = $true } catch { Start-Sleep -Milliseconds 150 }
+            }
+        } catch { }
+        try { Start-Process -FilePath "notepad.exe" -ArgumentList "`"$path`"" } catch { }
+        if ($copied) {
+            & $U.SetStatus "최근 보고서를 복사했어요" "$($pick.Kind) · $when · $($pick.File.Name)`n디스코드 대화창에 Ctrl+V로 붙여 보내 주세요. 길면 파일로 바뀌어 올라가요." "#56D364"
+        } else {
+            & $U.SetStatus "보고서를 열었어요" "$($pick.Kind) · $when · $($pick.File.Name)`n복사가 안 돼서 메모장으로 열었어요. 파일을 디스코드에 끌어다 놓아 주세요." $null
+        }
+    })
 
     $U.BtnMove.Add_Click({
         $U = $script:UI
