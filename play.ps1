@@ -774,9 +774,13 @@ function Show-Launcher {
         if (-not $U.Server) {
             $U.SrvDot.Fill = & $U.Brush "#6B7385"; $U.SrvState.Text = "주소 준비 중"
             $U.SrvDetail.Text = "서버가 열리면 여기에 접속 인원이 보여요."
-        } elseif ($r -and $r.ok) {
+        } elseif ($r -and $r.ok -and [int]$r.max -gt 0) {
             $U.SrvDot.Fill = & $U.Brush "#56D364"; $U.SrvState.Text = "온라인  $($r.online) / $($r.max)명"
             $U.SrvDetail.Text = "응답 $($r.ms) ms"
+        } elseif ($r -and $r.ok) {
+            # 호스팅 중계 장치는 서버가 꺼져 있어도 응답하고 최대 인원을 0으로 알려 줌
+            $U.SrvDot.Fill = & $U.Brush "#F27474"; $U.SrvState.Text = "닫혀 있어요"
+            $U.SrvDetail.Text = "서버가 꺼져 있어요. 켜지면 여기에 접속 인원이 보여요."
         } else {
             $U.SrvDot.Fill = & $U.Brush "#F27474"; $U.SrvState.Text = "닫혀 있어요"
             $U.SrvDetail.Text = "서버가 꺼져 있거나 인터넷이 끊겼어요. 게임은 켤 수 있어요."
