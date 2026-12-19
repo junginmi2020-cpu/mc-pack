@@ -211,6 +211,21 @@ function Resolve-PackUrl([string]$base, [string]$name) {
     return $u
 }
 
+function Get-PinnedBase([string]$base) {
+    $ua = $UserAgent
+    # GitHub raw 의 브랜치 주소는 몇 분 동안 예전 파일을 줄 수 있어서, 최신 커밋 번호 주소로 바꿔 받음 (실패하면 그대로)
+    if ($base -match '^https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$' -and $Matches[3] -notmatch '^[0-9a-f]{40}$') {
+        $o = $Matches[1]; $r = $Matches[2]; $b = $Matches[3]
+        try {
+            $rq = [Net.HttpWebRequest]::Create("https://api.github.com/repos/$o/$r/commits/$b")
+            $rq.UserAgent = $ua; $rq.Accept = "application/vnd.github.sha"; $rq.Timeout = 8000; $rq.ReadWriteTimeout = 8000
+            $rs = $rq.GetResponse()
+            try { $sr = New-Object IO.StreamReader($rs.GetResponseStream()); $sha = $sr.ReadToEnd().Trim() } finally { $rs.Close() }
+            if ($sha -match '^[0-9a-f]{40}$') { $base = "https://raw.githubusercontent.com/$o/$r/$sha" }
+        } catch { }
+    }
+    return $base
+}
 function Get-RemoteText([string]$url) {
     if (-not (Test-AllowedUrl $url)) { throw "허용되지 않은 주소라서 받지 않음: $url" }
     $wc = New-Client
@@ -289,14 +304,27 @@ function Get-BgResult($job) {
 }
 
 $BgFetch = @'
-param($url, $ua)
+param($base, $ua)
+$text = ""
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    # GitHub raw 의 브랜치 주소는 몇 분 동안 예전 파일을 줄 수 있어서, 최신 커밋 번호 주소로 바꿔 받음 (실패하면 그대로)
+    if ($base -match '^https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$' -and $Matches[3] -notmatch '^[0-9a-f]{40}$') {
+        $o = $Matches[1]; $r = $Matches[2]; $b = $Matches[3]
+        try {
+            $rq = [Net.HttpWebRequest]::Create("https://api.github.com/repos/$o/$r/commits/$b")
+            $rq.UserAgent = $ua; $rq.Accept = "application/vnd.github.sha"; $rq.Timeout = 8000; $rq.ReadWriteTimeout = 8000
+            $rs = $rq.GetResponse()
+            try { $sr = New-Object IO.StreamReader($rs.GetResponseStream()); $sha = $sr.ReadToEnd().Trim() } finally { $rs.Close() }
+            if ($sha -match '^[0-9a-f]{40}$') { $base = "https://raw.githubusercontent.com/$o/$r/$sha" }
+        } catch { }
+    }
     $wc = New-Object System.Net.WebClient
     $wc.Headers.Add("User-Agent", $ua)
     $wc.Encoding = [System.Text.Encoding]::UTF8
-    try { $wc.DownloadString($url) } finally { $wc.Dispose() }
-} catch { "" }
+    try { $text = $wc.DownloadString("$base/pack.json?t=$([DateTime]::UtcNow.Ticks)") } finally { $wc.Dispose() }
+} catch { }
+[pscustomobject]@{ base = $base; text = $text }
 '@
 
 # 마인크래프트 서버 목록 핑 (서버가 켜졌는지, 몇 명 있는지)
@@ -622,7 +650,7 @@ function Show-Launcher {
     }
     if (-not $last) { $U.BtnPlay.Content = "설치하고 시작" }
     if ($baseUrl) {
-        $U.Fetch = Start-Bg $BgFetch @("$baseUrl/pack.json?t=$([DateTime]::UtcNow.Ticks)", $UserAgent)
+        $U.Fetch = Start-Bg $BgFetch @($baseUrl, $UserAgent)
     } elseif (-not $last) { $U.PackSub.Text = "같은 폴더의 팩 파일로 설치해요" }
 
     # ---- 설치 위치 표시
@@ -793,7 +821,9 @@ function Show-Launcher {
     $timer.Add_Tick({
         $U = $script:UI
         if ($U.Fetch -and $U.Fetch.Handle.IsCompleted) {
-            $txt = [string](@(Get-BgResult $U.Fetch) -join "")
+            $fr = @(Get-BgResult $U.Fetch) | Select-Object -Last 1
+            $txt = [string]$fr.text
+            $U.FetchBase = if ([string]$fr.base) { [string]$fr.base } else { $U.BaseUrl }
             $U.Fetch = $null
             try {
                 $m = $txt.TrimStart([char]0xFEFF) | ConvertFrom-Json
@@ -809,7 +839,7 @@ function Show-Launcher {
                     $wantL = ([string]$m.launcherSha512).Trim().ToLowerInvariant()
                     if ($wantL -and -not $NoSelfUpdate -and -not $U.SelfUpd -and (Get-Sha $SelfPath "SHA512") -ne $wantL) {
                         $lName = [string]$m.launcher; if (-not $lName) { $lName = "play.ps1" }
-                        try { $U.SelfUpd = Start-Bg $BgSelfUpdate @((Resolve-PackUrl $U.BaseUrl $lName), $SelfPath, $wantL, $UserAgent) } catch { }
+                        try { $U.SelfUpd = Start-Bg $BgSelfUpdate @((Resolve-PackUrl $U.FetchBase $lName), $SelfPath, $wantL, $UserAgent) } catch { }
                     }
                 }
             } catch { }
@@ -1012,11 +1042,13 @@ $srcLine = $Source
 if (-not $srcLine) { $srcLine = Read-FirstLine (Join-Path $here "source.txt") }
 $BaseUrl = ""
 if ($srcLine) { $BaseUrl = ConvertTo-RawBase $srcLine }
+$FetchBase = $BaseUrl   # 실제로 받을 때 쓰는 주소 (최신 커밋 주소). 저장·전달은 $BaseUrl 그대로
+if ($BaseUrl) { $FetchBase = Get-PinnedBase $BaseUrl }
 $Manifest = $null
 if ($BaseUrl) {
     try {
         # 뒤에 붙인 t= 는 오래된 사본을 덜 받게 하려는 것 (GitHub 이 몇 분 동안 예전 파일을 줄 수 있음)
-        $Manifest = (Get-RemoteText "$BaseUrl/pack.json?t=$([DateTime]::UtcNow.Ticks)") | ConvertFrom-Json
+        $Manifest = (Get-RemoteText "$FetchBase/pack.json?t=$([DateTime]::UtcNow.Ticks)") | ConvertFrom-Json
         if ([string]$Manifest.formatVersion -ne "1") { throw "모르는 팩 정보 형식입니다 (formatVersion $($Manifest.formatVersion))" }
         if (-not $Manifest.packId -or -not $Manifest.mrpackSha512) { throw "팩 정보에 packId 나 mrpackSha512 가 없습니다" }
     } catch {
@@ -1072,7 +1104,7 @@ if ($Manifest) {
         try {
             $lName = [string]$Manifest.launcher
             if (-not $lName) { $lName = "play.ps1" }
-            Save-One (Resolve-PackUrl $BaseUrl $lName) $installedPs1 $wantLauncher
+            Save-One (Resolve-PackUrl $FetchBase $lName) $installedPs1 $wantLauncher
             $restart = $true
         } catch {
             Write-Warning "실행기 새 버전을 아직 받지 못해 지금 실행기로 계속합니다. ($($_.Exception.Message))"
@@ -1099,7 +1131,7 @@ if ($Manifest) {
     # ---- 실행기 아이콘: 팩 정보에 있고 해시가 다를 때만 받음 (실패해도 계속)
     $wantIcon = ([string]$Manifest.iconSha512).Trim().ToLowerInvariant()
     if ($wantIcon -and [string]$Manifest.icon -and (-not (Test-Path -LiteralPath $IconPath) -or (Get-Sha $IconPath "SHA512") -ne $wantIcon)) {
-        try { Save-One (Resolve-PackUrl $BaseUrl ([string]$Manifest.icon)) $IconPath $wantIcon }
+        try { Save-One (Resolve-PackUrl $FetchBase ([string]$Manifest.icon)) $IconPath $wantIcon }
         catch { Write-Warning "실행기 아이콘을 받지 못했습니다. ($($_.Exception.Message))" }
     }
 
@@ -1114,7 +1146,7 @@ if ($Manifest) {
             $mName = [string]$Manifest.mrpack
             if (-not $mName) { $mName = "pack.mrpack" }
             Write-Step "새 팩을 받는 중: $($Manifest.version)"
-            Save-One (Resolve-PackUrl $BaseUrl $mName) $PackCopy $wantPack
+            Save-One (Resolve-PackUrl $FetchBase $mName) $PackCopy $wantPack
             $gotRemotePack = $true
         } catch {
             Write-Warning "새 팩을 받지 못했습니다. 몇 분 뒤 다시 켜면 받습니다. ($($_.Exception.Message))"

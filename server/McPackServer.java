@@ -37,10 +37,10 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public class McPackServer {
-    static final String VERSION = "1.1";
+    static final String VERSION = "1.2";
     static final String DEFAULT_SOURCE = "https://raw.githubusercontent.com/junginmi2020-cpu/mc-pack/main";
     static final Set<String> ALLOWED_HOSTS = Set.of("cdn.modrinth.com", "github.com", "raw.githubusercontent.com",
-            "gitlab.com", "meta.fabricmc.net", "maven.fabricmc.net");
+            "gitlab.com", "meta.fabricmc.net", "maven.fabricmc.net", "api.github.com");
     // 팩이 바뀌어도 덮어쓰지 않는 서버 파일 (친구 목록, 권한, 서버 설정)
     static final Set<String> KEEP = Set.of("server.properties", "eula.txt", "whitelist.json", "ops.json",
             "banned-players.json", "banned-ips.json", "usercache.json", "options.txt");
@@ -72,6 +72,7 @@ public class McPackServer {
 
         http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
                 .followRedirects(HttpClient.Redirect.NORMAL).build();
+        src = pinToLatestCommit(src);
 
         Path packFile = state.resolve("pack.mrpack");
         Map<String, Object> manifest = null;
@@ -325,6 +326,29 @@ public class McPackServer {
     }
 
     // ---------------------------------------------------------------- 도우미
+    // GitHub raw 의 브랜치 주소는 몇 분 동안 예전 파일을 줄 수 있음.
+    // 브랜치의 최신 커밋 번호를 GitHub API 로 물어서 그 커밋 주소로 받으면 항상 최신 파일을 받음. 실패하면 브랜치 주소 그대로.
+    static String pinToLatestCommit(String rawBase) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^https://raw\\.githubusercontent\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$").matcher(rawBase);
+        if (!m.matches() || m.group(3).matches("[0-9a-f]{40}")) return rawBase;
+        try {
+            String api = "https://api.github.com/repos/" + m.group(1) + "/" + m.group(2) + "/commits/" + m.group(3);
+            HttpRequest rq = HttpRequest.newBuilder(URI.create(api)).header("User-Agent", UA)
+                    .header("Accept", "application/vnd.github.sha").timeout(Duration.ofSeconds(10)).build();
+            HttpResponse<String> rs = http.send(rq, HttpResponse.BodyHandlers.ofString());
+            String sha = rs.body() == null ? "" : rs.body().trim();
+            if (rs.statusCode() == 200 && sha.matches("[0-9a-f]{40}")) {
+                say("최신 팩 확인: 커밋 " + sha.substring(0, 7));
+                return "https://raw.githubusercontent.com/" + m.group(1) + "/" + m.group(2) + "/" + sha;
+            }
+            say("최신 커밋을 확인하지 못해 기본 주소로 받아요. (HTTP " + rs.statusCode() + ")");
+        } catch (Exception e) {
+            say("최신 커밋을 확인하지 못해 기본 주소로 받아요. (" + e + ")");
+        }
+        return rawBase;
+    }
+
     static String toRawBase(String s) throws IOException {
         s = s.replaceAll("/+$", "");
         if (!s.contains("..")) {
