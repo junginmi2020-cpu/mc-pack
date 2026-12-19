@@ -2,15 +2,26 @@
     "formatVersion": 1,
     "packId": "10in-server",
     "name": "별하네 모드 서버",
-    "version": "1.0.8 (2026-12-19 22:40)",
+    "version": "1.0.9 (2026-12-19 22:45)",
     "minecraft": "26.4",
     "mrpack": "pack.mrpack",
-    "mrpackSha512": "a94ca29d1f50a936cf90aad351d40da6fad1a8783c57b7ad53142127d60d75cb6638fcb6651579ca67bc345bbc74e5fb57c16be3481e3c0e608719c73bbf63a5",
-    "mrpackSize": 20916,
+    "mrpackSha512": "526a8db5a49fd8315fdd798925c3be06508bd5a2cbf88b78c7fce62a0ef7c8fceeee2564ae0e0fa649f3cbfaa49fdf3adfc7c3651b7849850c9758a761511ccc",
+    "mrpackSize": 22045,
     "launcher": "play.ps1",
-    "launcherSha512": "cb173c68f548b628a8988f040d8a7bfb7d8f68a65786b3bba47c352741d10a82cfd1408712494891a6de067085822e82bfcb28cf0f3ec5a29aeabb29eb908de0",
-    "mods": 92,
+    "launcherSha512": "ef8bafd1efdb04914e64b311c78e53a6729b24e5114a57be6b65c33c58e9438cd8aea4c076e7da227d2c1696ee413ac2f4cdff44040c48e4ba876eda75187f0b",
+    "mods": 95,
     "server": "de526eee.sjnode.kr",
     "icon": "launcher.ico",
-    "iconSha512": "b8126dea5482603152f0ded2eae94e07d4a34e25f07d7d7497e31e784d8f20e4fceb322462a557f2223e94cb2493cfa65faf0670b8677b03a337ca60993c4ba4"
+    "iconSha512": "b8126dea5482603152f0ded2eae94e07d4a34e25f07d7d7497e31e784d8f20e4fceb322462a557f2223e94cb2493cfa65faf0670b8677b03a337ca60993c4ba4",
+    "onceOptions": [
+        {
+            "id": "zoomify-f6-off",
+            "key": "key_zoomify.key.zoom.secondary",
+            "value": "key.keyboard.unknown"
+        },
+        {
+            "id": "glowing-ores-on",
+            "addResourcePack": "file/vanilla-glowing-ores-0.2.zip"
+        }
+    ]
 }
