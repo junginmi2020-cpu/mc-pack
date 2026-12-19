@@ -1501,6 +1501,55 @@ try {
     }
 } finally { $zip.Dispose() }
 
+# ---------------------------------------------------------------- 6-2. 한 번만 바꾸는 게임 설정 (pack.json 의 onceOptions)
+# 친구가 나중에 다시 바꾸면 그대로 두려고, 항목마다 한 번만 적용하고 state\once-options.txt 에 적어 둠
+try {
+    $onceList = @($Manifest.onceOptions | Where-Object { $_ -and $_.id })
+    if ($onceList.Count -gt 0) {
+        $onceFile = Join-Path $StateDir "once-options.txt"
+        $doneIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        if (Test-Path -LiteralPath $onceFile) { foreach ($l in [IO.File]::ReadAllLines($onceFile)) { if ($l) { [void]$doneIds.Add($l.Trim()) } } }
+        $optPath = Join-Path $GameDir "options.txt"
+        $optLines = New-Object System.Collections.Generic.List[string]
+        if (Test-Path -LiteralPath $optPath) { foreach ($l in [IO.File]::ReadAllLines($optPath, [Text.Encoding]::UTF8)) { $optLines.Add($l) } }
+        $changedOpt = $false
+        foreach ($o in $onceList) {
+            $id = [string]$o.id
+            if ($doneIds.Contains($id)) { continue }
+            $applied = $false
+            if ($o.key) {
+                $k = [string]$o.key; $v = [string]$o.value; $found = $false
+                for ($i = 0; $i -lt $optLines.Count; $i++) {
+                    if ($optLines[$i].StartsWith("$k" + ":")) { $optLines[$i] = "$k" + ":" + $v; $found = $true }
+                }
+                if (-not $found) { $optLines.Add("$k" + ":" + $v) }
+                $applied = $true
+            } elseif ($o.addResourcePack) {
+                $rp = [string]$o.addResourcePack
+                $rpFile = Join-Path $GameDir ("resourcepacks\" + ($rp -replace '^file/', ''))
+                if (Test-Path -LiteralPath $rpFile) {
+                    $idx = -1
+                    for ($i = 0; $i -lt $optLines.Count; $i++) { if ($optLines[$i].StartsWith("resourcePacks:")) { $idx = $i } }
+                    $packs = @("vanilla")
+                    if ($idx -ge 0) { try { $packs = @(($optLines[$idx].Substring(14) | ConvertFrom-Json) | ForEach-Object { [string]$_ }) } catch { $packs = $null } }
+                    if ($null -ne $packs -and -not ($packs -contains "vanilla")) { $packs = @("vanilla") + $packs }
+                    if ($null -ne $packs) {
+                        if (-not ($packs -contains $rp)) { $packs = @($packs) + $rp }
+                        $line = "resourcePacks:" + (ConvertTo-Json -InputObject @($packs) -Compress)
+                        if ($idx -ge 0) { $optLines[$idx] = $line } else { $optLines.Add($line) }
+                        $applied = $true
+                    }
+                }
+            }
+            if ($applied) { [void]$doneIds.Add($id); $changedOpt = $true; Write-Step "기본 설정 적용: $id" }
+        }
+        if ($changedOpt) {
+            [IO.File]::WriteAllLines($optPath, $optLines.ToArray(), $Utf8NoBom)
+            [IO.File]::WriteAllLines($onceFile, [string[]]@($doneIds), $Utf8NoBom)
+        }
+    }
+} catch { Write-Warning "한 번만 바꾸는 설정을 적용하지 못함: $($_.Exception.Message)" }
+
 [IO.File]::WriteAllText($lastHashFile, $packHash, $Utf8NoBom)
 
 # ---------------------------------------------------------------- 7. 바탕화면 바로가기 (팩마다 하나)
