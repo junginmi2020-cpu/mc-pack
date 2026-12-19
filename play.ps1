@@ -300,6 +300,21 @@ try {
 '@
 
 # 마인크래프트 서버 목록 핑 (서버가 켜졌는지, 몇 명 있는지)
+$BgSelfUpdate = @'
+param($url, $dest, $sha, $ua)
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $tmp = "$dest.gui.part"
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add("User-Agent", $ua)
+    try { $wc.DownloadFile($url, $tmp) } finally { $wc.Dispose() }
+    $h = [Security.Cryptography.SHA512]::Create()
+    try { $fs = [IO.File]::OpenRead($tmp); try { $got = ([BitConverter]::ToString($h.ComputeHash($fs)) -replace '-', '').ToLowerInvariant() } finally { $fs.Dispose() } } finally { $h.Dispose() }
+    if ($got -ne $sha) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return "" }
+    Move-Item -LiteralPath $tmp -Destination $dest -Force
+    "ok"
+} catch { "" }
+'@
 $BgPing = @'
 param($hostName, $port)
 $res = [ordered]@{ ok = $false; online = 0; max = 0; ms = 0; version = "" }
@@ -457,11 +472,14 @@ function Show-Launcher {
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="300"/></Grid.ColumnDefinitions>
         <StackPanel Grid.Column="0" Margin="0,0,24,0">
           <StackPanel Orientation="Horizontal">
-            <Border Width="76" Height="76" CornerRadius="18">
+            <Border x:Name="LogoBox" Width="76" Height="76" CornerRadius="18">
               <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#56D364" Offset="0"/><GradientStop Color="#1F8F5F" Offset="1"/></LinearGradientBrush>
               </Border.Background>
-              <TextBlock x:Name="LogoText" Text="M" FontSize="34" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Grid>
+                <TextBlock x:Name="LogoText" Text="M" FontSize="34" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <Image x:Name="LogoImg" Visibility="Collapsed" Stretch="UniformToFill"/>
+              </Grid>
             </Border>
             <StackPanel Margin="18,4,0,0" VerticalAlignment="Center">
               <TextBlock x:Name="PackName" Text="모드 서버" FontSize="28" FontWeight="Bold"/>
@@ -552,12 +570,21 @@ function Show-Launcher {
                     Worker = $null; Log = ""; LogPos = 0; Pending = (New-Object System.Collections.Generic.List[byte])
                     Fetch = $null; Ping = $null; Move = $null; Busy = $false; Launched = $false; CloseAt = $null
                     Mode = "play"; Server = ""; PingAt = [DateTime]::MinValue; Mods = 0; PackId = "" }
-    foreach ($n in @("TitleBar","BtnMin","BtnClose","LogoText","PackName","PackSub","News","SrvDot","SrvState","SrvDetail","GamePath",
+    foreach ($n in @("TitleBar","BtnMin","BtnClose","LogoBox","LogoText","LogoImg","PackName","PackSub","News","SrvDot","SrvState","SrvDetail","GamePath",
                      "BtnMove","BtnOpen","Home","SettingsPanel","MemLabel","MemSlider","MemHint","ChkShortcut","ChkJoin","ChkClose",
                      "BtnRepair","BtnLog","BtnModsDir","Status","Detail","Bar","BtnSettings","BtnPlay")) {
         $script:UI[$n] = $win.FindName($n)
     }
     $U = $script:UI
+    # 받아 둔 실행기 아이콘이 있으면 왼쪽 위 로고 자리에 그림으로 보여 줌 (가장 큰 크기 사용)
+    try {
+        if (Test-Path -LiteralPath $IconPath) {
+            $dec = New-Object System.Windows.Media.Imaging.IconBitmapDecoder((New-Object System.Uri $IconPath), [System.Windows.Media.Imaging.BitmapCreateOptions]::None, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+            $U.LogoImg.Source = @($dec.Frames | Sort-Object PixelWidth -Descending)[0]
+            $U.LogoImg.Visibility = "Visible"; $U.LogoText.Visibility = "Collapsed"
+            $U.LogoBox.Background = [System.Windows.Media.Brushes]::Transparent
+        }
+    } catch { }
     $brush = { param($hex) (New-Object System.Windows.Media.BrushConverter).ConvertFromString($hex) }
     $U.Brush = $brush
 
@@ -774,8 +801,23 @@ function Show-Launcher {
                     $mm = 0; if ($m.PSObject.Properties.Name -contains "mods") { $mm = [int]$m.mods }
                     & $U.ShowPack ([string]$m.name) ([string]$m.version) ([string]$m.minecraft) $mm $srv $news
                     $U.PingAt = [DateTime]::MinValue
+                    # 실행기 새 버전이 있으면 창을 띄운 채로 받아 두고, 받으면 새 실행기로 창을 다시 엶
+                    $wantL = ([string]$m.launcherSha512).Trim().ToLowerInvariant()
+                    if ($wantL -and -not $NoSelfUpdate -and -not $U.SelfUpd -and (Get-Sha $SelfPath "SHA512") -ne $wantL) {
+                        $lName = [string]$m.launcher; if (-not $lName) { $lName = "play.ps1" }
+                        try { $U.SelfUpd = Start-Bg $BgSelfUpdate @((Resolve-PackUrl $U.BaseUrl $lName), $SelfPath, $wantL, $UserAgent) } catch { }
+                    }
                 }
             } catch { }
+        }
+        if ($U.SelfUpd -and $U.SelfUpd -isnot [bool] -and $U.SelfUpd.Handle.IsCompleted) {
+            $ok = ([string](@(Get-BgResult $U.SelfUpd) -join "")).Trim() -eq "ok"
+            $U.SelfUpd = $true   # 한 번만 시도
+            if ($ok -and -not $U.Busy -and -not $U.Worker) {
+                $script:RelaunchGui = $true
+                & $U.SetStatus "실행기를 새 버전으로 바꿨어요" "잠깐 뒤 새 창이 열려요." "#56D364"
+                $U.Win.Close()
+            }
         }
         if ($U.Ping -and $U.Ping.Handle.IsCompleted) {
             $r = @(Get-BgResult $U.Ping) | Select-Object -Last 1
@@ -925,6 +967,11 @@ function Show-Launcher {
         $env:MC_GUI_LOG = $null
         try { $guiMutex.ReleaseMutex() } catch { }
         $guiMutex.Dispose()
+        if ($script:RelaunchGui) {
+            $argStr = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$SelfPath`" -Gui -NoSelfUpdate -Parallel $Parallel -PrismVersion $PrismVersion"
+            if ($U.BaseUrl) { $argStr += " -Source `"$($U.BaseUrl)`"" }
+            try { Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList $argStr -WindowStyle Hidden | Out-Null } catch { }
+        }
     }
 }
 
