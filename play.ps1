@@ -638,7 +638,7 @@ function Show-Launcher {
     }
     $U.News.Text = "어서 오세요! '플레이'를 누르면 필요한 것을 알아서 준비하고 서버에 들어가요.`n`n" +
                    "· play.bat은 처음 한 번만 쓰면 돼요. 다음부터는 바탕화면의 '별하네 모드 서버' 아이콘으로 켜세요.`n" +
-                   "· 게임이 튕기거나 접속이 끊기면 오른쪽 '크래시 보고서'를 누르세요. 최근 보고서가 복사되니 디스코드에 붙여 보내 주세요.`n" +
+                   "· 게임이 튕기거나 접속이 끊기면 오른쪽 '크래시 보고서'를 누르세요. 최근 보고서가 복사되니 운영진에게 붙여 보내 주세요.`n" +
                    "· 처음 한 번은 런처·마인크래프트·자바·모드를 받느라 몇 분 걸려요.`n" +
                    "· 마이크로소프트 계정(마인크래프트를 산 계정)으로 처음 한 번만 로그인하면 돼요.`n" +
                    "· 모든 파일은 오른쪽 '설치 위치' 안에만 생기고, 공식 런처나 다른 모드는 건드리지 않아요."
@@ -963,9 +963,9 @@ function Show-Launcher {
         } catch { }
         try { Start-Process -FilePath "notepad.exe" -ArgumentList "`"$path`"" } catch { }
         if ($copied) {
-            & $U.SetStatus "최근 보고서를 복사했어요" "$($pick.Kind) · $when · $($pick.File.Name)`n디스코드 대화창에 Ctrl+V로 붙여 보내 주세요. 길면 파일로 바뀌어 올라가요." "#56D364"
+            & $U.SetStatus "최근 보고서를 복사했어요" "$($pick.Kind) · $when · $($pick.File.Name)`n운영진에게 보낼 때 Ctrl+V로 붙여 넣으면 돼요." "#56D364"
         } else {
-            & $U.SetStatus "보고서를 열었어요" "$($pick.Kind) · $when · $($pick.File.Name)`n복사가 안 돼서 메모장으로 열었어요. 파일을 디스코드에 끌어다 놓아 주세요." $null
+            & $U.SetStatus "보고서를 열었어요" "$($pick.Kind) · $when · $($pick.File.Name)`n복사가 안 돼서 메모장으로 열었어요. 이 파일을 운영진에게 보내 주세요." $null
         }
     })
 

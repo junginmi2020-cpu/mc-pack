@@ -2,13 +2,13 @@
     "formatVersion": 1,
     "packId": "10in-server",
     "name": "별하네 모드 서버",
-    "version": "1.0.11 (2026-12-19 23:05)",
+    "version": "1.0.12 (2026-12-21)",
     "minecraft": "26.4",
     "mrpack": "pack.mrpack",
-    "mrpackSha512": "b21896621ddff6a88ec2277d1c2ad7b658f6569c32dc53f5c6e968246a3bf4ec9ebf80a9d33cb5a53e5c74f24a49bf9507e9b464989a088bd8d40c4bfb2dbbe1",
-    "mrpackSize": 22185,
+    "mrpackSha512": "aecbc5b08e0a6166b86a5078617f783cd6c4a0c457891604eac86227a145e0867a89fa8f19bb8ead89a443ec3a32868d13182ac27b23d4f2d53254bd651e697c",
+    "mrpackSize": 23374,
     "launcher": "play.ps1",
-    "launcherSha512": "ef8bafd1efdb04914e64b311c78e53a6729b24e5114a57be6b65c33c58e9438cd8aea4c076e7da227d2c1696ee413ac2f4cdff44040c48e4ba876eda75187f0b",
+    "launcherSha512": "505cbaa2a301325a38c61c7c0267783f819e071eed2fa20d2a68d95124741cd02371cab1486817eafb77a238580f83202f7a890208c3de31387d190b9c32d303",
     "mods": 94,
     "server": "de526eee.sjnode.kr",
     "icon": "launcher.ico",
@@ -23,5 +23,6 @@
             "id": "glowing-ores-on",
             "addResourcePack": "file/vanilla-glowing-ores-0.2.zip"
         }
-    ]
+    ],
+    "news": "어서 오세요! '플레이'를 누르면 필요한 것을 알아서 준비하고 서버에 들어가요.\n\n· play.bat은 처음 한 번만 쓰면 돼요. 다음부터는 바탕화면의 '별하네 모드 서버' 아이콘으로 켜세요.\n· 처음 들어가면 규칙 창이 떠요. 규칙·땅 보호 방법·신고는 게임 안 ESC 화면의 '서버 메뉴'에 있어요.\n· 집을 지으면 금 괭이로 두 모서리를 우클릭해서 땅 보호를 꼭 해 주세요.\n· 불편한 일이나 버그는 게임 안에서 /신고 내용 을 치면 운영진에게만 가요.\n· 게임이 튕기면 오른쪽 '크래시 보고서'를 눌러 복사한 뒤 운영진에게 전해 주세요.\n· 실행기와 서버 주소는 다른 사람에게 넘기지 말아 주세요."
 }
