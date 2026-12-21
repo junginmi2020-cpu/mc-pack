@@ -49,6 +49,9 @@ try {
 [Net.ServicePointManager]::DefaultConnectionLimit = [math]::Max(8, $Parallel + 2)
 
 $UserAgent = "mc-modpack-player/1.3 (private server pack script)"
+# 크래시 보고서를 받는 곳 (운영진만 봄). 팩 정보(pack.json)의 crashUrl 로 바꿀 수 있음
+$CrashUrl  = "https://mc-crash-report.junginmi2016.workers.dev/report"
+$CrashKey  = "byulha-pack-crash-v1"   # 공개 값: 아무나 막 보내는 것만 걸러 냄
 $Root      = Join-Path $env:LOCALAPPDATA "mc-modpacks"
 $PrismHome = Join-Path $Root "prism"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -292,7 +295,118 @@ function Save-Many($jobs) {
     }
 }
 
-# ---------------------------------------------------------------- 0-1. 창 화면 (대형 서버 런처처럼 보이는 첫 화면)
+# ---------------------------------------------------------------- 0-1. 크래시 보고서 (찾기 · 개인 정보 지우기 · 보내기)
+$CrashSentPath = Join-Path $Root "crash-sent.txt"   # 이미 보냈거나 보내지 않기로 한 보고서 목록
+
+# 게임 튕김(crash-reports), 자바 자체 오류(hs_err_pid*), 접속 끊김(debug\disconnect-*). 접속 끊김은 직접 보낼 때만
+function Find-CrashReports([string]$mc, [bool]$withDisconnect) {
+    $found = New-Object System.Collections.Generic.List[object]
+    $specs = @(@("crash-reports", "crash-*.txt", "게임 튕김"), @("", "hs_err_pid*.log", "자바 오류"))
+    if ($withDisconnect) { $specs += ,@("debug", "disconnect-*.txt", "접속 끊김") }
+    foreach ($spec in $specs) {
+        $dir = if ($spec[0]) { Join-Path $mc $spec[0] } else { $mc }
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter $spec[1] -File -ErrorAction SilentlyContinue)) {
+            $found.Add([pscustomobject]@{ File = $f; Kind = $spec[2] })
+        }
+    }
+    return ,$found
+}
+function Get-CrashId($f) { return "$($f.Name)|$($f.LastWriteTimeUtc.Ticks)" }
+function Read-CrashSent {
+    $set = New-Object 'System.Collections.Generic.HashSet[string]'
+    try { foreach ($l in [IO.File]::ReadAllLines($CrashSentPath)) { if ($l) { [void]$set.Add($l) } } } catch { }
+    return ,$set
+}
+function Add-CrashSent([string[]]$ids) {
+    try {
+        $lines = New-Object System.Collections.Generic.List[string]
+        if (Test-Path -LiteralPath $CrashSentPath) { $lines.AddRange([string[]][IO.File]::ReadAllLines($CrashSentPath)) }
+        foreach ($id in $ids) { if ($id -and -not $lines.Contains($id)) { $lines.Add($id) } }
+        $keep = if ($lines.Count -gt 300) { $lines.GetRange($lines.Count - 300, 300) } else { $lines }
+        New-Item -ItemType Directory -Force -Path $Root | Out-Null
+        [IO.File]::WriteAllLines($CrashSentPath, [string[]]$keep.ToArray(), $Utf8NoBom)
+    } catch { }
+}
+
+# 보내기 전에 컴퓨터 사용자 이름·컴퓨터 이름·로그인 토큰·메일 주소를 지움 (마인크래프트 닉네임은 운영진이 누군지 알아야 해서 둠)
+function Protect-ReportText([string]$t) {
+    if (-not $t) { return "" }
+    $prof = [string]$env:USERPROFILE
+    if ($prof.Length -ge 4) {
+        foreach ($v in @($prof, $prof.Replace('\', '/'), $prof.Replace('\', '\\'))) {
+            $t = [regex]::Replace($t, [regex]::Escape($v), '%USERPROFILE%', 'IgnoreCase')
+        }
+    }
+    # 다른 사용자 폴더 (C:\Users\이름, C:/Users/이름, JSON 안의 C:\\Users\\이름)
+    $t = [regex]::Replace($t, '(?i)([A-Z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))[^\\/\r\n"''<>|:*?]+', '${1}USER')
+    # 자바 오류 파일의 환경 변수 줄
+    $t = [regex]::Replace($t, '(?im)^(\s*(?:USERNAME|USERDOMAIN|USERDOMAIN_ROAMINGPROFILE|COMPUTERNAME|LOGONSERVER|USERPROFILE|HOMEPATH|ONEDRIVE\w*)\s*=)[^\r\n]*', '${1}***')
+    $t = [regex]::Replace($t, '(?i)(user\.(?:name|home)\s*[=:]\s*)\S+', '${1}***')
+    foreach ($pair in @(@([string]$env:USERNAME, 'USER'), @([string]$env:COMPUTERNAME, 'PC'), @([string]$env:USERDOMAIN, 'PC'))) {
+        $v = $pair[0]
+        if ($v.Length -ge 4) { $t = [regex]::Replace($t, '(?<![A-Za-z0-9])' + [regex]::Escape($v) + '(?![A-Za-z0-9])', $pair[1], 'IgnoreCase') }
+    }
+    # 로그인 정보
+    $t = [regex]::Replace($t, '(?i)(--(?:accessToken|uuid|xuid|clientId|session)[\s=]+)[^\s,\]]+', '${1}***')
+    $t = [regex]::Replace($t, 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*', '***')
+    $t = [regex]::Replace($t, '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '***@***')
+    return $t
+}
+
+# 보고서를 읽어 개인 정보를 지우고, 너무 길면 앞뒤만 남겨 UTF-8 바이트로 돌려줌 (게임이 쓰는 중이어도 읽음)
+function Get-ReportBytes([string]$path) {
+    $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try { $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8, $true); $t = $sr.ReadToEnd() } finally { $fs.Dispose() }
+    $t = Protect-ReportText $t
+    $max = 480 * 1024
+    $b = $Utf8NoBom.GetBytes($t)
+    if ($b.Length -gt $max) {
+        $head = 160000; $tail = 140000
+        while ($true) {
+            if ($t.Length -gt $head + $tail) {
+                $cut = $t.Substring(0, $head) + "`n`n...(너무 길어서 중간을 줄였어요)...`n`n" + $t.Substring($t.Length - $tail)
+            } else { $cut = $t.Substring(0, [math]::Min($t.Length, $head)) }
+            $b = $Utf8NoBom.GetBytes($cut)
+            if ($b.Length -le $max) { break }
+            $head = [int]($head / 2); $tail = [int]($tail / 2)
+        }
+    }
+    return ,$b
+}
+
+$BgCrashSend = @'
+param($url, $ua, $key, [byte[]]$body, $kind, $name, $ver, $auto)
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    [Net.ServicePointManager]::Expect100Continue = $false
+    $rq = [Net.HttpWebRequest]::Create($url)
+    $rq.Method = "POST"; $rq.UserAgent = $ua; $rq.ContentType = "text/plain; charset=utf-8"
+    $rq.Timeout = 30000; $rq.ReadWriteTimeout = 30000; $rq.AllowAutoRedirect = $false
+    $rq.Headers.Add("X-Pack-Key", $key)
+    $rq.Headers.Add("X-Report-Kind", [Uri]::EscapeDataString([string]$kind))
+    $rq.Headers.Add("X-Report-Name", [Uri]::EscapeDataString([string]$name))
+    if ($ver) { $rq.Headers.Add("X-Pack-Version", [Uri]::EscapeDataString([string]$ver)) }
+    $rq.Headers.Add("X-Report-Auto", $(if ($auto) { "1" } else { "0" }))
+    $rq.ContentLength = $body.Length
+    $s = $rq.GetRequestStream()
+    try { $s.Write($body, 0, $body.Length) } finally { $s.Close() }
+    try { $rs = $rq.GetResponse() } catch {
+        # 4xx 응답도 WebException 으로 오므로 안쪽 예외에서 응답을 꺼냄 (없으면 인터넷 문제)
+        $ex = $_.Exception; while ($ex -and -not ($ex -is [Net.WebException])) { $ex = $ex.InnerException }
+        $rs = $null; if ($ex) { $rs = $ex.Response }
+        if (-not $rs) { throw }
+    }
+    try {
+        $code = [int]$rs.StatusCode
+        $sr = New-Object IO.StreamReader($rs.GetResponseStream())
+        $txt = $sr.ReadToEnd().Trim()
+    } finally { $rs.Close() }
+    "$code $txt"
+} catch { "ERR " + $_.Exception.Message }
+'@
+
+# ---------------------------------------------------------------- 0-2. 창 화면 (대형 서버 런처처럼 보이는 첫 화면)
 function Start-Bg([string]$code, [object[]]$argList) {
     $ps = [powershell]::Create()
     [void]$ps.AddScript($code)
@@ -540,6 +654,7 @@ function Show-Launcher {
                 <Button x:Name="BtnMove" Style="{StaticResource Link}" Content="위치 바꾸기"/>
                 <Button x:Name="BtnOpen" Style="{StaticResource Link}" Content="게임 폴더 열기" Margin="16,0,0,0"/>
                 <Button x:Name="BtnCrash" Style="{StaticResource Link}" Content="크래시 보고서" Margin="16,0,0,0"/>
+                <Button x:Name="BtnSend" Style="{StaticResource Link}" Content="보고서 보내기" Margin="16,0,0,0"/>
               </WrapPanel>
             </StackPanel>
           </Border>
@@ -598,9 +713,11 @@ function Show-Launcher {
     $script:UI = @{ Win = $win; Mem = $mem; Settings = $st.Values; HadSettings = $st.Found; BaseUrl = $baseUrl
                     Worker = $null; Log = ""; LogPos = 0; Pending = (New-Object System.Collections.Generic.List[byte])
                     Fetch = $null; Ping = $null; Move = $null; Busy = $false; Launched = $false; CloseAt = $null
-                    Mode = "play"; Server = ""; PingAt = [DateTime]::MinValue; Mods = 0; PackId = "" }
+                    Mode = "play"; Server = ""; PingAt = [DateTime]::MinValue; Mods = 0; PackId = ""
+                    Send = $null; SendItem = $null; SendAuto = $false; SendTry = @{}; CrashAt = (Get-Date).AddSeconds(5)
+                    CrashUrl = $CrashUrl; PackVer = "" }
     foreach ($n in @("TitleBar","BtnMin","BtnClose","LogoBox","LogoText","LogoImg","PackName","PackSub","News","SrvDot","SrvState","SrvDetail","GamePath",
-                     "BtnMove","BtnOpen","BtnCrash","Home","SettingsPanel","MemLabel","MemSlider","MemHint","ChkShortcut","ChkJoin","ChkClose",
+                     "BtnMove","BtnOpen","BtnCrash","BtnSend","Home","SettingsPanel","MemLabel","MemSlider","MemHint","ChkShortcut","ChkJoin","ChkClose",
                      "BtnRepair","BtnLog","BtnModsDir","Status","Detail","Bar","BtnSettings","BtnPlay")) {
         $script:UI[$n] = $win.FindName($n)
     }
@@ -631,14 +748,15 @@ function Show-Launcher {
         $parts = @()
         if ($mc) { $parts += "마인크래프트 $mc · Fabric" }
         if ($U.Mods -gt 0) { $parts += "모드 $($U.Mods)개" }
-        if ($ver) { $parts += "버전 $ver" }
+        if ($ver) { $parts += "버전 $ver"; $U.PackVer = [string]$ver }
         if ($parts.Count) { $U.PackSub.Text = ($parts -join "   ·   ") }
         if ($null -ne $server) { $U.Server = ([string]$server).Trim() }
         if ($news) { $U.News.Text = [string]$news }
     }
     $U.News.Text = "어서 오세요! '플레이'를 누르면 필요한 것을 알아서 준비하고 서버에 들어가요.`n`n" +
                    "· play.bat은 처음 한 번만 쓰면 돼요. 다음부터는 바탕화면의 '별하네 모드 서버' 아이콘으로 켜세요.`n" +
-                   "· 게임이 튕기거나 접속이 끊기면 오른쪽 '크래시 보고서'를 누르세요. 최근 보고서가 복사되니 운영진에게 붙여 보내 주세요.`n" +
+                   "· 게임이 튕기면 실행기가 튕긴 기록을 운영진에게 자동으로 보내요. 컴퓨터 사용자 이름 같은 정보는 지우고 보내요.`n" +
+                   "· 접속이 끊긴 기록은 오른쪽 '보고서 보내기'로 직접 보낼 수 있어요.`n" +
                    "· 처음 한 번은 런처·마인크래프트·자바·모드를 받느라 몇 분 걸려요.`n" +
                    "· 마이크로소프트 계정(마인크래프트를 산 계정)으로 처음 한 번만 로그인하면 돼요.`n" +
                    "· 모든 파일은 오른쪽 '설치 위치' 안에만 생기고, 공식 런처나 다른 모드는 건드리지 않아요."
@@ -835,6 +953,11 @@ function Show-Launcher {
                     $news = $null
                     if ($m.PSObject.Properties.Name -contains "news") { $news = [string]$m.news }
                     $mm = 0; if ($m.PSObject.Properties.Name -contains "mods") { $mm = [int]$m.mods }
+                    if ($m.PSObject.Properties.Name -contains "crashUrl") {
+                        $cu = ([string]$m.crashUrl).Trim()
+                        if ($cu -match '^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.workers\.dev/[A-Za-z0-9/_-]*$') { $U.CrashUrl = $cu }
+                        elseif (-not $cu) { $U.CrashUrl = "" }   # 비워 두면 보내기를 끔
+                    }
                     & $U.ShowPack ([string]$m.name) ([string]$m.version) ([string]$m.minecraft) $mm $srv $news
                     $U.PingAt = [DateTime]::MinValue
                     # 실행기 새 버전이 있으면 창을 띄운 채로 받아 두고, 받으면 새 실행기로 창을 다시 엶
@@ -900,6 +1023,15 @@ function Show-Launcher {
                 if ($code -eq 0) { $U.BtnPlay.Content = "플레이" }
             }
         }
+        if ($U.Send -and $U.Send.Handle.IsCompleted) {
+            $sr = [string](@(Get-BgResult $U.Send) | Select-Object -Last 1)
+            $U.Send = $null
+            & $U.SendDone $sr
+        }
+        if (-not $U.Send -and -not $U.Busy -and -not $U.Worker -and (Get-Date) -ge $U.CrashAt) {
+            $U.CrashAt = (Get-Date).AddSeconds(60)
+            try { & $U.AutoCrash } catch { }
+        }
         if ($U.CloseAt -and (Get-Date) -ge $U.CloseAt) { $U.CloseAt = $null; $U.Win.Close() }
     })
 
@@ -937,14 +1069,7 @@ function Show-Launcher {
         $mc = $null
         if ($U.PackId) { $mc = Join-Path $gd "instances\$($U.PackId)\minecraft" }
         if (-not $mc -or -not (Test-Path -LiteralPath $mc)) { & $U.SetStatus $null "아직 설치 전이에요. '플레이'를 먼저 눌러 주세요." $null; return }
-        $found = New-Object System.Collections.Generic.List[object]
-        foreach ($spec in @(@("crash-reports", "crash-*.txt", "게임 튕김"), @("debug", "disconnect-*.txt", "접속 끊김"), @("", "hs_err_pid*.log", "자바 오류"))) {
-            $dir = if ($spec[0]) { Join-Path $mc $spec[0] } else { $mc }
-            if (-not (Test-Path -LiteralPath $dir)) { continue }
-            foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter $spec[1] -File -ErrorAction SilentlyContinue)) {
-                $found.Add([pscustomobject]@{ File = $f; Kind = $spec[2] })
-            }
-        }
+        $found = Find-CrashReports $mc $true
         if ($found.Count -eq 0) {
             $d = Join-Path $mc "crash-reports"; if (-not (Test-Path -LiteralPath $d)) { $d = $mc }
             Start-Process -FilePath "explorer.exe" -ArgumentList "`"$d`""
@@ -967,6 +1092,95 @@ function Show-Launcher {
         } else {
             & $U.SetStatus "보고서를 열었어요" "$($pick.Kind) · $when · $($pick.File.Name)`n복사가 안 돼서 메모장으로 열었어요. 이 파일을 운영진에게 보내 주세요." $null
         }
+    })
+
+    # ---- 크래시 보고서 보내기 (게임 튕김은 자동, 버튼으로는 가장 최근 것 하나를 직접)
+    $U.InstanceDir = {
+        $U = $script:UI
+        if (-not $U.PackId) { return $null }
+        $mc = Join-Path (Get-GameDir $U.Settings) "instances\$($U.PackId)\minecraft"
+        if (Test-Path -LiteralPath $mc) { return $mc }
+        return $null
+    }
+    $U.StartSend = {
+        param($item, [bool]$auto)
+        $U = $script:UI
+        $id = Get-CrashId $item.File
+        try { $bytes = Get-ReportBytes $item.File.FullName } catch {
+            if (-not $auto) { & $U.SetStatus "보고서를 읽지 못했어요" $_.Exception.Message "#F27474" }
+            $U.SendTry[$id] = 99
+            return
+        }
+        if ($bytes.Length -eq 0) { Add-CrashSent @($id); if (-not $auto) { & $U.SetStatus "보고서가 비어 있어요" "보낼 내용이 없어요." $null }; return }
+        $U.SendItem = $item; $U.SendAuto = $auto
+        $U.Send = Start-Bg $BgCrashSend @($U.CrashUrl, $UserAgent, $CrashKey, $bytes, $item.Kind, $item.File.Name, $U.PackVer, $auto)
+        if (-not $auto) { & $U.SetStatus "보고서를 보내는 중이에요" "$($item.Kind) · $($item.File.Name)" $null }
+    }
+    $U.SendDone = {
+        param([string]$res)
+        $U = $script:UI
+        $item = $U.SendItem; $auto = $U.SendAuto; $U.SendItem = $null
+        if (-not $item) { return }
+        $id = Get-CrashId $item.File
+        $when = $item.File.LastWriteTime.ToString("M월 d일 HH:mm")
+        $code = 0; [void][int]::TryParse(($res -split ' ', 2)[0], [ref]$code)
+        $show = -not $U.Busy -and -not $U.Worker
+        if ($code -eq 200) {
+            Add-CrashSent @($id)
+            if ($res -match ' dup$') {
+                if (-not $auto) { & $U.SetStatus "이미 보낸 보고서예요" "$($item.Kind) · $when · 운영진이 이미 받았어요." "#56D364" }
+            } elseif ($auto) {
+                if ($show) { & $U.SetStatus "튕긴 기록을 운영진에게 자동으로 보냈어요" "$($item.Kind) · $when`n컴퓨터 사용자 이름 같은 정보는 지우고 보냈어요." "#56D364" }
+            } else {
+                & $U.SetStatus "보고서를 운영진에게 보냈어요" "$($item.Kind) · $when`n컴퓨터 사용자 이름 같은 정보는 지우고 보냈어요." "#56D364"
+            }
+        } elseif ($code -ge 400 -and $code -lt 500) {
+            Add-CrashSent @($id)   # 받는 곳이 거절한 건 다시 보내지 않음
+            $why = if ($code -eq 429) { "오늘 보낼 수 있는 양을 넘었어요. 내일 다시 보내거나 '크래시 보고서'로 복사해 전해 주세요." }
+                   elseif ($code -eq 413) { "보고서가 너무 커요. '크래시 보고서'로 복사해 전해 주세요." }
+                   else { "받는 곳이 거절했어요 ($code). '크래시 보고서'로 복사해 전해 주세요." }
+            if (-not $auto -or $show) { & $U.SetStatus $(if ($auto) { "튕긴 기록을 보내지 못했어요" } else { "보고서를 보내지 못했어요" }) $why "#F2C14E" }
+        } else {
+            $n = 1; if ($U.SendTry.ContainsKey($id)) { $n = [int]$U.SendTry[$id] + 1 }
+            $U.SendTry[$id] = $n   # 인터넷 문제는 이 창을 켜 둔 동안 3번까지 다시 해 봄
+            if (-not $auto) { & $U.SetStatus "보고서를 보내지 못했어요" "인터넷 연결을 확인하고 잠시 뒤 다시 눌러 주세요." "#F2C14E" }
+        }
+    }
+    $U.AutoCrash = {
+        $U = $script:UI
+        if (-not $U.CrashUrl) { return }
+        $mc = & $U.InstanceDir
+        if (-not $mc) { return }
+        $found = Find-CrashReports $mc $false
+        $first = -not (Test-Path -LiteralPath $CrashSentPath)
+        $sent = Read-CrashSent
+        $now = Get-Date
+        if ($first) {
+            # 이 기능이 처음 켜질 때: 하루 넘은 옛 기록은 보내지 않음
+            $old = @($found | Where-Object { $_.File.LastWriteTime -lt $now.AddDays(-1) } | ForEach-Object { Get-CrashId $_.File })
+            Add-CrashSent (@("#") + $old)
+            $sent = Read-CrashSent
+        }
+        $cand = @($found | Where-Object {
+            $id = Get-CrashId $_.File
+            -not $sent.Contains($id) -and (-not $U.SendTry.ContainsKey($id) -or [int]$U.SendTry[$id] -lt 3) -and
+            $_.File.LastWriteTime -ge $now.AddDays(-3) -and $_.File.LastWriteTime -le $now.AddSeconds(-20)
+        } | Sort-Object { $_.File.LastWriteTime } -Descending)
+        if ($cand.Count -gt 0) { & $U.StartSend $cand[0] $true }
+    }
+    $U.BtnSend.Add_Click({
+        $U = $script:UI
+        if ($U.Send) { & $U.SetStatus "보고서를 보내는 중이에요" "잠시만 기다려 주세요." $null; return }
+        if (-not $U.CrashUrl) { & $U.SetStatus "지금은 보고서를 보낼 수 없어요" "'크래시 보고서'를 눌러 복사한 뒤 운영진에게 전해 주세요." $null; return }
+        $mc = & $U.InstanceDir
+        if (-not $mc) { & $U.SetStatus $null "아직 설치 전이에요. '플레이'를 먼저 눌러 주세요." $null; return }
+        $found = Find-CrashReports $mc $true
+        if ($found.Count -eq 0) { & $U.SetStatus "보낼 보고서가 없어요" "아직 튕기거나 끊긴 기록이 없어요." $null; return }
+        $pick = @($found | Sort-Object { $_.File.LastWriteTime } -Descending)[0]
+        $when = $pick.File.LastWriteTime.ToString("M월 d일 HH:mm")
+        $ok = [System.Windows.MessageBox]::Show("가장 최근 보고서를 운영진에게 보낼까요?`n`n$($pick.Kind) · $when`n$($pick.File.Name)`n`n컴퓨터 사용자 이름 같은 개인 정보는 지우고 보내요.", "보고서 보내기", "YesNo", "Question")
+        if ([string]$ok -ne "Yes") { return }
+        & $U.StartSend $pick $false
     })
 
     $U.BtnMove.Add_Click({
