@@ -14,6 +14,9 @@
  *   source=https://github.com/아이디/저장소   (기본값은 아래 DEFAULT_SOURCE)
  *   memoryPercent=80                          (컨테이너 메모리 중 서버 힙에 쓸 비율, 50~95)
  *   extraJvmArgs=                             (추가 JVM 옵션, 공백으로 구분)
+ *   r2.accountId= / r2.bucket= / r2.accessKeyId= / r2.secretAccessKey=
+ *                                             (넣으면 Just Enough Backups 의 전체 백업(full-*.zip)을 Cloudflare R2 에도 올림)
+ *   r2.prefix=server   r2.keep=7   r2.maxGB=9  (R2 안 폴더 이름, 남길 개수, 남길 총 용량)
  *
  * 서버용 파일만 준비(패널이 시작 파일을 못 바꿀 때):  java -jar server.jar --prepare-only
  *   mods·config 를 이 폴더에 채우고 끝납니다. 서버를 켜지도, Fabric 을 받지도 않습니다.
@@ -37,7 +40,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public class McPackServer {
-    static final String VERSION = "1.2";
+    static final String VERSION = "1.3";
     static final String DEFAULT_SOURCE = "https://raw.githubusercontent.com/junginmi2020-cpu/mc-pack/main";
     static final Set<String> ALLOWED_HOSTS = Set.of("cdn.modrinth.com", "github.com", "raw.githubusercontent.com",
             "gitlab.com", "meta.fabricmc.net", "maven.fabricmc.net", "api.github.com");
@@ -157,6 +160,7 @@ public class McPackServer {
         if (!nogui) cmd.add("nogui");
         say("서버를 켭니다. 메모리: " + cmd.stream().filter(s -> s.startsWith("-Xmx")).findFirst().orElse("기본값"));
         Process p = new ProcessBuilder(cmd).directory(base.toFile()).inheritIO().start();
+        R2Backup.start(cfg, p);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             if (p.isAlive()) { p.destroy(); try { p.waitFor(60, TimeUnit.SECONDS); } catch (InterruptedException ignored) { } }
         }));
@@ -383,6 +387,252 @@ public class McPackServer {
     // 컨테이너 기본 문자셋이 ASCII 여도 한글이 깨지지 않게 UTF-8 로 씀
     static final PrintStream OUT = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
     static void say(String s) { OUT.println("[모드 서버 시작기] " + s); OUT.flush(); }
+
+    // ---------------------------------------------------------------- 바깥 백업 (Cloudflare R2)
+    /**
+     * Just Enough Backups 가 backups/<월드>/full-*.zip 을 다 만들면(임시 파일을 옮겨 완성됨) 그 파일을 R2 에 올리고,
+     * R2 에는 최근 r2.keep 개, 합쳐서 r2.maxGB 이하만 남긴다 (가장 최근 1개는 항상 남김).
+     * 서버(자식 프로세스)와 따로 도는 데몬 스레드라서, 열쇠가 없거나 올리기가 실패해도 서버에는 영향이 없다.
+     * 실패한 파일은 다음 확인(10분 뒤) 때 다시 올린다. 올린 파일 목록: .mcpack/r2-uploaded.txt
+     */
+    static final class R2Backup {
+        final String host, bucket, keyId, secret, prefix;
+        String scheme = "https://";
+        final int keep;
+        final long maxBytes;
+        final Path backups, record;
+        final HttpClient client;
+        static final java.time.format.DateTimeFormatter AMZ =
+                java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(java.time.ZoneOffset.UTC);
+
+        R2Backup(String host, String bucket, String keyId, String secret, String prefix, int keep, long maxBytes,
+                 Path backups, Path record, HttpClient client) {
+            this.host = host; this.bucket = bucket; this.keyId = keyId; this.secret = secret; this.prefix = prefix;
+            this.keep = keep; this.maxBytes = maxBytes; this.backups = backups; this.record = record; this.client = client;
+        }
+
+        static void start(Properties cfg, Process server) {
+            try {
+                R2Backup r = fromConfig(cfg, base, state);
+                if (r == null) return;
+                Thread t = new Thread(() -> r.loop(server), "r2-backup");
+                t.setDaemon(true);
+                t.setPriority(Thread.MIN_PRIORITY);
+                t.start();
+            } catch (Throwable e) {
+                say("바깥 백업(R2)을 켜지 못했어요: " + e.getMessage());
+            }
+        }
+
+        static R2Backup fromConfig(Properties cfg, Path base, Path state) {
+            String acct = cfg.getProperty("r2.accountId", "").trim();
+            String bucket = cfg.getProperty("r2.bucket", "").trim();
+            String keyId = cfg.getProperty("r2.accessKeyId", "").trim();
+            String secret = cfg.getProperty("r2.secretAccessKey", "").trim();
+            if (acct.isEmpty() && bucket.isEmpty() && keyId.isEmpty() && secret.isEmpty()) return null;
+            if (!acct.matches("[0-9a-f]{32}") || !bucket.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
+                    || keyId.isEmpty() || secret.isEmpty() || !keyId.matches("[\\x21-\\x7e]+") || !secret.matches("[\\x21-\\x7e]+")) {
+                say("바깥 백업(R2) 설정이 비었거나 모양이 이상해서 끔. mcpack.properties 의 r2.accountId(32자리), r2.bucket, r2.accessKeyId, r2.secretAccessKey 를 확인해 주세요.");
+                return null;
+            }
+            String prefix = cfg.getProperty("r2.prefix", "server").trim().replaceAll("^/+|/+$", "");
+            if (!prefix.matches("[A-Za-z0-9._-]{1,64}")) prefix = "server";
+            int keep = 7;
+            try { keep = Math.max(1, Math.min(60, Integer.parseInt(cfg.getProperty("r2.keep", "7").trim()))); } catch (NumberFormatException ignored) { }
+            double gb = 9;
+            try { gb = Math.max(0.001, Double.parseDouble(cfg.getProperty("r2.maxGB", "9").trim())); } catch (NumberFormatException ignored) { }
+            String host = cfg.getProperty("r2.testHost", "").trim();
+            if (host.isEmpty() || !allowLocalTest) host = acct + ".r2.cloudflarestorage.com";
+            HttpClient c = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
+            say("바깥 백업(R2) 켬: " + bucket + "/" + prefix + "/ 에 전체 백업을 최근 " + keep + "개, " + gb + "GB 이하로 보관");
+            R2Backup r = new R2Backup(host, bucket, keyId, secret, prefix, keep, (long) (gb * 1024 * 1024 * 1024),
+                    base.resolve("backups"), state.resolve("r2-uploaded.txt"), c);
+            if (allowLocalTest && !cfg.getProperty("r2.testHost", "").isBlank()) r.scheme = "http://";
+            return r;
+        }
+
+        void loop(Process server) {
+            try { Thread.sleep(Long.getLong("mcpack.r2.firstDelayMs", 120_000L)); } catch (InterruptedException e) { return; }
+            long every = Long.getLong("mcpack.r2.everyMs", 600_000L);
+            while (server == null || server.isAlive()) {
+                try { runOnce(); } catch (Throwable e) { say("바깥 백업(R2) 확인 중 오류 (10분 뒤 다시 시도): " + (e.getMessage() == null ? e.toString() : e.getMessage())); }
+                try { Thread.sleep(every); } catch (InterruptedException e) { return; }
+            }
+        }
+
+        /** 올릴 전체 백업을 찾아 올리고, 올린 게 있으면 오래된 것을 정리. 올린 개수를 돌려줌. */
+        int runOnce() throws Exception {
+            if (!Files.isDirectory(backups)) return 0;
+            Set<String> done = new HashSet<>();
+            if (Files.exists(record)) for (String l : Files.readAllLines(record, StandardCharsets.UTF_8)) if (!l.isBlank()) done.add(l.trim());
+            List<Path> zips = new ArrayList<>();
+            try (DirectoryStream<Path> worlds = Files.newDirectoryStream(backups)) {
+                for (Path w : worlds) {
+                    if (!Files.isDirectory(w) || !w.getFileName().toString().matches("[A-Za-z0-9._ -]{1,64}")) continue;
+                    try (DirectoryStream<Path> ds = Files.newDirectoryStream(w, "full-*.zip")) { for (Path z : ds) zips.add(z); }
+                }
+            }
+            zips.sort(Comparator.comparing(z -> z.getFileName().toString()));
+            int uploaded = 0;
+            long now = System.currentTimeMillis();
+            for (Path z : zips) {
+                String key = prefix + "/" + safeName(z.getParent().getFileName().toString()) + "/" + z.getFileName();
+                if (done.contains(key)) continue;
+                // 완성된 지 2분이 안 된 파일은 다음에 (복원·정리 중일 수 있음)
+                if (now - Files.getLastModifiedTime(z).toMillis() < Long.getLong("mcpack.r2.settleMs", 120_000L)) continue;
+                long size = Files.size(z);
+                say("바깥 백업(R2) 올리는 중: " + z.getFileName() + " (" + (size / (1024 * 1024)) + "MB)");
+                long t0 = System.nanoTime();
+                put(key, z);
+                Files.writeString(record, key + System.lineSeparator(), StandardCharsets.UTF_8,
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                done.add(key);
+                uploaded++;
+                say("바깥 백업(R2) 올림: " + key + " (" + ((System.nanoTime() - t0) / 1_000_000_000L) + "초)");
+            }
+            if (uploaded > 0) prune();
+            return uploaded;
+        }
+
+        static String safeName(String s) { return s.replaceAll("[^A-Za-z0-9._-]", "_"); }
+
+        /** 최근 것부터 keep 개, 합계 maxBytes 이하만 남기고 지움. 가장 최근 1개는 크기와 상관없이 남김. */
+        List<String> prune() throws Exception {
+            List<String[]> objs = list(prefix + "/");   // {key, size}
+            objs.removeIf(o -> !o[0].substring(o[0].lastIndexOf('/') + 1).startsWith("full-") || !o[0].endsWith(".zip"));
+            objs.sort((a, b) -> b[0].substring(b[0].lastIndexOf('/') + 1).compareTo(a[0].substring(a[0].lastIndexOf('/') + 1)));
+            List<String> deleted = new ArrayList<>();
+            long total = 0;
+            boolean full = false;   // 한 번 넘치면 그보다 오래된 것은 모두 지움 (중간이 비지 않게)
+            for (int i = 0; i < objs.size(); i++) {
+                long sz = Long.parseLong(objs.get(i)[1]);
+                boolean keepIt = i == 0 || (!full && i < keep && total + sz <= maxBytes);
+                if (keepIt) { total += sz; continue; }
+                full = true;
+                delete(objs.get(i)[0]);
+                deleted.add(objs.get(i)[0]);
+            }
+            if (!deleted.isEmpty()) say("바깥 백업(R2) 오래된 " + deleted.size() + "개 지움, 남은 용량 " + (total / (1024 * 1024)) + "MB");
+            if (total > maxBytes) say("바깥 백업(R2) 가장 최근 백업 하나가 " + (total / (1024 * 1024)) + "MB 라서 설정한 용량을 넘어요.");
+            return deleted;
+        }
+
+        // ---- S3 API (R2 는 S3 호환, region=auto, 경로형 주소)
+        void put(String key, Path file) throws Exception {
+            String path = "/" + bucket + "/" + uriEncode(key, false);
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(scheme + host + path))
+                    .timeout(Duration.ofHours(3))
+                    .PUT(HttpRequest.BodyPublishers.ofFile(file));
+            sign(b, "PUT", path, "", "UNSIGNED-PAYLOAD", nowInstant());
+            HttpResponse<String> r = client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() / 100 != 2) throw new IOException("올리기 실패 HTTP " + r.statusCode() + " " + brief(r.body()));
+        }
+
+        void delete(String key) throws Exception {
+            String path = "/" + bucket + "/" + uriEncode(key, false);
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(scheme + host + path))
+                    .timeout(Duration.ofMinutes(2)).DELETE();
+            sign(b, "DELETE", path, "", sha256Hex(new byte[0]), nowInstant());
+            HttpResponse<String> r = client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() / 100 != 2) throw new IOException("지우기 실패 HTTP " + r.statusCode() + " " + brief(r.body()));
+        }
+
+        List<String[]> list(String pfx) throws Exception {
+            List<String[]> out = new ArrayList<>();
+            String token = null;
+            for (int page = 0; page < 100; page++) {
+                TreeMap<String, String> q = new TreeMap<>();
+                q.put("list-type", "2");
+                q.put("prefix", pfx);
+                if (token != null) q.put("continuation-token", token);
+                StringBuilder qs = new StringBuilder();
+                for (Map.Entry<String, String> e : q.entrySet()) {
+                    if (qs.length() > 0) qs.append('&');
+                    qs.append(uriEncode(e.getKey(), true)).append('=').append(uriEncode(e.getValue(), true));
+                }
+                String path = "/" + bucket;
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(scheme + host + path + "?" + qs))
+                        .timeout(Duration.ofMinutes(2)).GET();
+                sign(b, "GET", path, qs.toString(), sha256Hex(new byte[0]), nowInstant());
+                HttpResponse<String> r = client.send(b.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (r.statusCode() / 100 != 2) throw new IOException("목록 실패 HTTP " + r.statusCode() + " " + brief(r.body()));
+                String xml = r.body();
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("<Contents>(.*?)</Contents>", java.util.regex.Pattern.DOTALL).matcher(xml);
+                while (m.find()) {
+                    String k = xmlTag(m.group(1), "Key"), sz = xmlTag(m.group(1), "Size");
+                    if (k != null && sz != null && sz.matches("\\d{1,19}")) out.add(new String[] { k, sz });
+                }
+                String trunc = xmlTag(xml, "IsTruncated");
+                token = xmlTag(xml, "NextContinuationToken");
+                if (!"true".equals(trunc) || token == null) break;
+            }
+            return out;
+        }
+
+        static String xmlTag(String xml, String tag) {
+            int a = xml.indexOf("<" + tag + ">");
+            if (a < 0) return null;
+            int b = xml.indexOf("</" + tag + ">", a);
+            if (b < 0) return null;
+            return xml.substring(a + tag.length() + 2, b).replace("&lt;", "<").replace("&gt;", ">")
+                    .replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+        }
+
+        static String brief(String s) { s = s == null ? "" : s.replaceAll("\\s+", " "); return s.length() > 200 ? s.substring(0, 200) : s; }
+
+        java.time.Instant nowInstant() { return java.time.Instant.now(); }
+
+        /** AWS Signature Version 4 (서명할 헤더: host, x-amz-content-sha256, x-amz-date). */
+        void sign(HttpRequest.Builder b, String method, String canonicalPath, String canonicalQuery, String payloadHash,
+                  java.time.Instant when) throws Exception {
+            String auth = authorization(method, canonicalPath, canonicalQuery, payloadHash, when);
+            b.header("x-amz-date", AMZ.format(when));
+            b.header("x-amz-content-sha256", payloadHash);
+            b.header("Authorization", auth);
+        }
+
+        String authorization(String method, String canonicalPath, String canonicalQuery, String payloadHash,
+                             java.time.Instant when) throws Exception {
+            String amzDate = AMZ.format(when), day = amzDate.substring(0, 8);
+            String region = "auto", service = "s3";
+            String signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+            String canonicalRequest = method + "\n" + canonicalPath + "\n" + canonicalQuery + "\n"
+                    + "host:" + host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + amzDate + "\n"
+                    + "\n" + signedHeaders + "\n" + payloadHash;
+            String scope = day + "/" + region + "/" + service + "/aws4_request";
+            String toSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
+            byte[] k = hmac(("AWS4" + secret).getBytes(StandardCharsets.UTF_8), day);
+            k = hmac(k, region); k = hmac(k, service); k = hmac(k, "aws4_request");
+            String sig = hex(hmac(k, toSign));
+            return "AWS4-HMAC-SHA256 Credential=" + keyId + "/" + scope + ", SignedHeaders=" + signedHeaders + ", Signature=" + sig;
+        }
+
+        static byte[] hmac(byte[] key, String data) throws Exception {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+            return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+        }
+
+        static String sha256Hex(byte[] data) throws Exception { return hex(MessageDigest.getInstance("SHA-256").digest(data)); }
+
+        static String hex(byte[] b) {
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x));
+            return sb.toString();
+        }
+
+        /** S3 규칙의 URI 인코딩: 영문·숫자·-_.~ 는 그대로, 나머지는 %XX. 경로의 / 는 그대로 둠. */
+        static String uriEncode(String s, boolean encodeSlash) {
+            StringBuilder sb = new StringBuilder();
+            for (byte bt : s.getBytes(StandardCharsets.UTF_8)) {
+                int c = bt & 0xff;
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') sb.append((char) c);
+                else if (c == '/' && !encodeSlash) sb.append('/');
+                else sb.append('%').append(String.format("%02X", c));
+            }
+            return sb.toString();
+        }
+    }
 
     // ---------------------------------------------------------------- 아주 작은 JSON 읽기
     static final class Json {
