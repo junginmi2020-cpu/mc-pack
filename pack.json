@@ -8,7 +8,7 @@
     "mrpackSha512": "cec4c48fa0b32b29382c9d62c4fcaa217a09af498a9ce2799fd41f5a9ecc976448feb62d647dc28439ff07d51df53a3e75ad222abc4cb759b6d36a2433813246",
     "mrpackSize": 23395,
     "launcher": "play.ps1",
-    "launcherSha512": "a20ae0819843d21a2824f2101ae6b94040ea919d36a740caa2aedb272e9db04af585fa9e8fd74736babbf557f5b95287d8b768f504298beaca5487bc5df0a0db",
+    "launcherSha512": "bb0bc162146adaeb69e25e28b034f2a4f5de22cfc514ce1e43cae67f4f9f480d1d9d64f43ed0335130537d0bb6736418e331dbc1b9c89a5700d17122038b8d34",
     "mods": 94,
     "server": "de526eee.sjnode.kr",
     "crashUrl": "https://mc-crash-report.junginmi2016.workers.dev/report",

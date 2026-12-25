@@ -58,7 +58,10 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 # .mrpack 규격이 허용하는 내려받기 주소만 받음
 $AllowedHosts = @("cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com")
 $script:Mutex = $null
-$SelfPath  = [IO.Path]::GetFullPath($PSCommandPath)
+$SelfPath  = $PSCommandPath
+if (-not $SelfPath) { $SelfPath = $MyInvocation.MyCommand.Path }
+$SelfPath  = [IO.Path]::GetFullPath($SelfPath)
+$ScriptDir = Split-Path -Parent $SelfPath
 
 function Write-Step([string]$msg) { Write-Host ("[실행기] " + $msg); Write-Gui $msg }
 
@@ -68,6 +71,22 @@ $LogDir       = Join-Path $Root "logs"
 $IconPath     = Join-Path $Root "launcher.ico"   # 팩 정보의 icon 으로 받는 실행기 아이콘 (바로가기·창)
 
 function Test-AsciiPath([string]$p) { return ($p -match '^[\x20-\x7E]+$') }
+
+# 바탕화면 폴더 찾기: 바탕화면 위치를 옮겼거나(OneDrive·다른 드라이브) 비어 있으면 다른 방법으로 찾고, 못 찾으면 $null
+function Get-DesktopDir {
+    $cands = @()
+    try { $cands += [Environment]::GetFolderPath("Desktop") } catch { }
+    try { $cands += [Environment]::ExpandEnvironmentVariables([string](Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -Name Desktop -ErrorAction Stop).Desktop) } catch { }
+    if ($env:USERPROFILE) { $cands += (Join-Path $env:USERPROFILE "Desktop") }
+    foreach ($c in $cands) {
+        if (-not $c -or -not $c.Trim()) { continue }
+        try {
+            $full = [IO.Path]::GetFullPath($c.Trim())
+            if ([IO.Directory]::Exists($full)) { return $full }
+        } catch { }
+    }
+    return $null
+}
 
 # 게임 파일(런처·마인크래프트·자바·모드)을 둘 기본 위치. 한글이 들어간 경로는 자바가 못 여는 경우가 있어 피함
 function Get-DefaultGameDir {
@@ -141,7 +160,8 @@ if ($script:GuiLog) {
 trap {
     $msg = "실행기 오류: " + $_.Exception.Message
     Write-Host $msg -ForegroundColor Red
-    if ($script:GuiLog) { Write-Gui ("@@ERROR " + $_.Exception.Message) }
+    $where = ""; try { if ($_.InvocationInfo.ScriptLineNumber) { $where = " (실행기 $($_.InvocationInfo.ScriptLineNumber)줄)" } } catch { }
+    if ($script:GuiLog) { Write-Gui ("@@ERROR " + $_.Exception.Message + $where) }
     else {
         try {
             Add-Type -AssemblyName System.Windows.Forms
@@ -537,7 +557,7 @@ function Show-Launcher {
 
     $mem = Get-MemInfo
     $st = Read-Settings $mem
-    $here = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
+    $here = $ScriptDir.TrimEnd('\')
     $srcLine = $Source
     if (-not $srcLine) { $srcLine = Read-FirstLine (Join-Path $here "source.txt") }
     $baseUrl = ""
@@ -1192,7 +1212,9 @@ function Show-Launcher {
         if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
         $old = Get-GameDir $U.Settings
         try {
-            $target = [IO.Path]::GetFullPath((Join-Path $dlg.SelectedPath "mc-modpacks-game"))
+            $sel = [string]$dlg.SelectedPath
+            if (-not $sel -or -not $sel.Trim() -or -not [IO.Path]::IsPathRooted($sel) -or -not [IO.Directory]::Exists($sel)) { throw "'내 PC'나 '라이브러리' 같은 특수 항목은 고를 수 없어요. 실제 폴더(예: C:\Games)를 골라 주세요." }
+            $target = [IO.Path]::GetFullPath((Join-Path $sel "mc-modpacks-game"))
             if (-not (Test-AsciiPath $target)) { throw "한글이나 특수 문자가 들어간 경로는 마인크래프트가 못 여는 경우가 있어요. 영문 경로를 골라 주세요." }
             foreach ($bad in @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
                 if ($bad -and $target.StartsWith($bad.TrimEnd('\') + "\", [StringComparison]::OrdinalIgnoreCase)) { throw "윈도우나 Program Files 폴더 안에는 둘 수 없어요." }
@@ -1287,7 +1309,7 @@ if ($wantGui) {
 # ---------------------------------------------------------------- 1. 어느 팩인지 정하기
 Write-Gui "@@PHASE 1 팩 정보를 확인하는 중…"
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
-$here = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
+$here = $ScriptDir.TrimEnd('\')
 $packsRoot = [IO.Path]::GetFullPath((Join-Path $Root "packs")).TrimEnd('\')
 $fromInstalled = $here.StartsWith($packsRoot + "\", [StringComparison]::OrdinalIgnoreCase)
 
@@ -1767,24 +1789,27 @@ try {
 [IO.File]::WriteAllText($lastHashFile, $packHash, $Utf8NoBom)
 
 # ---------------------------------------------------------------- 7. 바탕화면 바로가기 (팩마다 하나)
-$lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) ((($packName -replace '[\\/:*?"<>|]', '_').Trim()) + ".lnk")
-if (-not $Settings.shortcut -and (Test-Path -LiteralPath $lnkPath)) {
+try {
+$desktop = Get-DesktopDir
+$lnkName = ($packName -replace '[\\/:*?"<>|]', '_').Trim()
+if (-not $lnkName) { $lnkName = "mc-modpack" }
+$lnkPath = if ($desktop) { Join-Path $desktop "$lnkName.lnk" } else { $null }
+if (-not $desktop) {
+    if ($Settings.shortcut) { Write-Warning "바탕화면 폴더를 찾지 못해 바로가기는 건너뜁니다. 다음부터도 play.bat 으로 켜면 돼요." }
+} elseif (-not $Settings.shortcut -and (Test-Path -LiteralPath $lnkPath)) {
     # 설정에서 바로가기를 끈 경우: 이 실행기를 가리키는 바로가기만 지움
     try {
         $old = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath)
         if ([string]$old.Arguments -and ([string]$old.Arguments).Contains($installedPs1)) { Remove-Item -LiteralPath $lnkPath -Force; Write-Step "바탕화면 바로가기를 지웠습니다." }
     } catch { }
-}
-if ($Settings.shortcut -and (Test-Path $installedPs1)) {
+} elseif ($Settings.shortcut -and (Test-Path -LiteralPath $installedPs1)) {
     try {
-        $desktop = [Environment]::GetFolderPath("Desktop")
-        $lnkName = ($packName -replace '[\\/:*?"<>|]', '_').Trim()
-        $lnk = Join-Path $desktop "$lnkName.lnk"
+        $lnk = $lnkPath
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnk)
         $wantArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$installedPs1`" -Gui"
         $wantIconLoc = if (Test-Path -LiteralPath $IconPath) { "$IconPath,0" } else { "$prismExe,0" }
-        if (-not (Test-Path $lnk) -or $sc.Arguments -ne $wantArgs -or $sc.IconLocation -ne $wantIconLoc -or $sc.WindowStyle -ne 7) {
+        if (-not (Test-Path -LiteralPath $lnk) -or $sc.Arguments -ne $wantArgs -or $sc.IconLocation -ne $wantIconLoc -or $sc.WindowStyle -ne 7) {
             $sc.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
             $sc.Arguments = $wantArgs
             $sc.WorkingDirectory = $PackDir
@@ -1806,6 +1831,7 @@ if ($Settings.shortcut -and (Test-Path $installedPs1)) {
         }
     } catch { Write-Warning "바로가기를 만들지 못했습니다: $($_.Exception.Message)" }
 }
+} catch { Write-Warning "바로가기를 정리하지 못했습니다: $($_.Exception.Message)" }
 
 # ---------------------------------------------------------------- 8. 실행
 if ($NoLaunch) {
